@@ -23,7 +23,7 @@ from getdist.densities import getContourLevels as getImportContourLevels
 from getdist.paramnames import ParamInfo, ParamNames
 from getdist.parampriors import ParamBounds
 
-pickle_version = 22
+pickle_version = 23
 
 
 class MCSamplesError(WeightedSampleError):
@@ -42,6 +42,35 @@ class BandwidthError(MCSamplesError):
     """
     An Exception that indicate KDE bandwidth failure.
     """
+    
+    
+def _chain_files_signature(files):
+    """Signature of the chain file set: basename, size and mtime for each file."""
+    sig = []
+    for f in files:
+        try:
+            stat = os.stat(f)
+            sig.append((os.path.basename(f), stat.st_size, stat.st_mtime))
+        except OSError:
+            sig.append((os.path.basename(f), None, None))
+    return sorted(sig)
+    
+def _chain_files_changed(cachefile, files):
+    """
+    Returns True if the chain files differ from those recorded when the cache was
+    built. This catches chains added/removed *and* chains overwritten in place even
+    when mtimes are not strictly newer than the cache (e.g. files copied in with
+    preserved timestamps, restored from backup, or written within the same tick).
+    """
+    try:
+        with open(cachefile, "rb") as inp:
+            cached = pickle.load(inp)
+        cached_sig = getattr(cached, "chain_files_sig", None)
+        if cached_sig is None:
+            return True  # old cache without signature: force rebuild to be safe
+        return cached_sig != _chain_files_signature(files)
+    except Exception:
+        return True
 
 
 def loadMCSamples(
@@ -99,7 +128,7 @@ def loadMCSamples(
             for f in os.listdir(folder)
             if (f.startswith(prefix) and any(f.lower().endswith(end) for end in ["updated.yaml", "full.yaml"]))
         ]
-    if not no_cache and os.path.exists(cachefile) and last_modified(allfiles) < os.path.getmtime(cachefile):
+    if not no_cache and os.path.exists(cachefile) and last_modified(allfiles) < os.path.getmtime(cachefile) and not _chain_files_changed(cachefile, files): 
         try:
             with open(cachefile, "rb") as inp:
                 cache = pickle.load(inp)
@@ -118,6 +147,7 @@ def loadMCSamples(
     if not len(files):
         raise OSError("No chains found: " + file_root)
     samples.readChains(files)
+    samples.chain_files_sig = _chain_files_signature(files)
     if no_cache:
         if os.path.exists(cachefile):
             os.remove(cachefile)
